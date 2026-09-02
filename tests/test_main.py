@@ -18,6 +18,7 @@ def _config(**overrides) -> Config:
         grace_period_seconds=90,
         caption_grace_period_seconds=300,
         gap_warning_delay_seconds=30,
+        max_gap_numbers=5,
         tier1_hours=24,
         tier2_days=7,
         prescription_days=90,
@@ -42,6 +43,7 @@ def test_build_engine_wires_config_into_engine():
     assert engine.grace_period == timedelta(seconds=42)
     assert engine.caption_grace_period == timedelta(seconds=123)
     assert engine.gap_warning_delay == timedelta(seconds=30)
+    assert engine.max_gap == 5
     assert engine.tiers == {1: timedelta(hours=1), 2: timedelta(days=2)}
     assert engine.prescription == timedelta(days=3)
 

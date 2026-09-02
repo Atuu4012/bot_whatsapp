@@ -43,10 +43,11 @@ _MULTIPLIER_MAX_COUNT = 12
 MAX_EXTRA_WORDS = 6
 
 # Au-delà, un numéro en avance n'est plus un trou plausible mais une faute de
-# frappe (« 8760 » pour « 876 ») : le comblement créerait des milliers de
-# lignes « - » et emporterait le compteur. Large exprès — le bot peut avoir
-# raté une soirée entière de bières pendant une coupure.
-MAX_GAP = 50
+# frappe (« 47 » pour « 13 ») : le comblement effacerait des dizaines de
+# bières derrière des lignes « - ». Volontairement serré — le retard du bot
+# sur le groupe se rattrape par un réimport, pas par ce mécanisme, qui ne
+# vise que le numéro réellement sauté par quelqu'un.
+MAX_GAP = 5
 
 
 @dataclass
@@ -91,7 +92,7 @@ def parse_numbers(caption: str) -> tuple[int, ...] | None:
     return numbers
 
 
-def validate(msg: IncomingMessage, expected: int) -> Verdict:
+def validate(msg: IncomingMessage, expected: int, max_gap: int = MAX_GAP) -> Verdict:
     if not msg.has_image:
         return Verdict(False, "NOT_AN_IMAGE")
 
@@ -109,7 +110,7 @@ def validate(msg: IncomingMessage, expected: int) -> Verdict:
     if not is_consecutive:
         return Verdict(False, "WRONG_NUMBER", number=first, numbers=numbers)
 
-    if expected < first <= expected + MAX_GAP:
+    if expected < first <= expected + max_gap:
         # Numéro sauté : la légende est bien formée, elle démarre juste trop
         # loin. Ce n'est pas une faute de la même nature qu'un numéro faux —
         # le moteur comble le trou et prévient, il ne sanctionne pas.

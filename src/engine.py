@@ -17,6 +17,7 @@ from enum import Enum, auto
 from src import identity, milestones, moderation
 from src.db import PLACEHOLDER_JID, Beer, Database, Member
 from src.gateway import IncomingMessage, WhatsAppGateway
+from src.validator import MAX_GAP
 
 log = logging.getLogger(__name__)
 
@@ -78,6 +79,7 @@ class Engine:
     grace_period: timedelta = DEFAULT_GRACE_PERIOD
     caption_grace_period: timedelta = DEFAULT_CAPTION_GRACE_PERIOD
     gap_warning_delay: timedelta = DEFAULT_GAP_WARNING_DELAY
+    max_gap: int = MAX_GAP
     tiers: dict[int, timedelta] | None = None
     prescription: timedelta | None = None
     _pending: dict[str, _PendingPhoto] = field(default_factory=dict, init=False, repr=False)
@@ -140,7 +142,7 @@ class Engine:
         from src.validator import validate  # import tardif : évite un cycle au chargement
 
         expected = self.db.next_expected_number()
-        verdict = validate(msg, expected)
+        verdict = validate(msg, expected, self.max_gap)
 
         if verdict.ok:
             self._clear_pending_for(msg)
@@ -198,6 +200,10 @@ class Engine:
             pending = self._pending.pop(jid)
             if jid in self.admin_jids:
                 continue
+            log.info(
+                "photo sans légende de %s expirée après %s : %s",
+                jid, self.caption_grace_period, pending.reason,
+            )
             moderation.moderate(
                 self.db, self.gateway, self.group, jid, pending.reason, pending.raw_caption, now, self.dry_run,
                 tiers=self.tiers, prescription=self.prescription,
@@ -218,7 +224,7 @@ class Engine:
         # On valide ce texte comme s'il était la légende de la photo en
         # attente, sans toucher au message d'origine.
         as_caption = replace(msg, has_image=True)
-        verdict = validate(as_caption, expected)
+        verdict = validate(as_caption, expected, self.max_gap)
         if not verdict.ok and verdict.reason != "NUMBER_AHEAD":
             return None  # ne correspond pas (encore) : la photo reste en attente
 

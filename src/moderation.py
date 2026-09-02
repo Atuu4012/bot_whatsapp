@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import logging
 from datetime import datetime, timedelta
 
 from src.db import Database, Member
 from src.gateway import AddParticipantError, WhatsAppGateway
+
+log = logging.getLogger(__name__)
 
 DEFAULT_TIERS = {1: timedelta(hours=24), 2: timedelta(days=7)}  # 3+ : retour manuel (None)
 DEFAULT_PRESCRIPTION = timedelta(days=90)
@@ -97,6 +100,14 @@ def moderate(
     db.insert_infraction(jid, reason, raw_content, action, now)
     db.save_member(member)
 
+    # Une sanction muette n'est pas relisible le soir : en observation, c'est
+    # la seule trace visible de ce que le bot aurait fait.
+    log.info(
+        "%s %s pour %s (infraction n°%s, légende=%r)",
+        "DRY_RUN : aurait expulsé" if dry_run else "expulsion de",
+        jid, reason, member.kick_count, raw_content,
+    )
+
     if dry_run:
         return member
 
@@ -168,6 +179,11 @@ def warn_skipped_numbers(
 
     db.insert_infraction(
         jid, SKIPPED_NUMBER, raw_content, "dry_run" if dry_run else "warned", now
+    )
+    log.info(
+        "%s %s : numéros %s à %s manquants",
+        "DRY_RUN : aurait averti" if dry_run else "avertissement envoyé à",
+        jid, missing[0], missing[-1],
     )
     if dry_run:
         return

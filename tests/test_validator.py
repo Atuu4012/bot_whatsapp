@@ -149,9 +149,14 @@ def test_dimension_or_volume_is_not_read_as_a_batch_multiplier(caption):
 
 
 def test_un_trou_plausible_est_un_numero_saute():
-    assert validate(img_msg("700"), 658).reason == "NUMBER_AHEAD"
+    assert validate(img_msg("661"), 658).reason == "NUMBER_AHEAD"
 
 
 def test_un_bond_invraisemblable_reste_une_faute():
-    # « 6580 » pour « 658 » : combler créerait des milliers de lignes « - ».
-    assert validate(img_msg("6580"), 658).reason == "WRONG_NUMBER"
+    # « 700 » pour « 658 » : combler effacerait 42 bières derrière des « - ».
+    assert validate(img_msg("700"), 658).reason == "WRONG_NUMBER"
+
+
+def test_le_plafond_de_comblement_est_reglable():
+    assert validate(img_msg("700"), 658, max_gap=50).reason == "NUMBER_AHEAD"
+    assert validate(img_msg("660"), 658, max_gap=1).reason == "WRONG_NUMBER"

@@ -585,3 +585,35 @@ def test_lhistorique_importe_na_pas_de_chat_et_reste_traite(engine):
     eng, db, gw, clock = engine
 
     assert eng.handle(msg("a@s.whatsapp.net", 1, message_id="m1")).name == "ACCEPTED"
+
+
+def test_le_plafond_de_comblement_suit_la_configuration():
+    """« 47 » quand on attend « 13 » est une faute de frappe, pas un trou."""
+    db = Database(":memory:")
+    gw = FakeGateway()
+    eng = Engine(
+        db=db, gateway=gw, group=GROUP, dry_run=False,
+        clock=FakeClock(datetime(2026, 1, 1)), max_gap=5,
+    )
+
+    assert eng.handle(msg("a@s.whatsapp.net", 4, message_id="m1")) == Action.ACCEPTED_WITH_GAP
+    assert eng.handle(msg("a@s.whatsapp.net", 47, message_id="m2")) == Action.AWAITING_CAPTION
+
+
+def test_une_photo_expiree_laisse_une_trace_dans_le_journal(caplog):
+    """En observation, c'est la seule trace visible d'une sanction."""
+    import logging as _logging
+
+    eng, db, gw, clock = None, None, None, None
+    db = Database(":memory:")
+    gw = FakeGateway()
+    clock = FakeClock(datetime(2026, 1, 1, 12))
+    eng = Engine(db=db, gateway=gw, group=GROUP, dry_run=True, clock=clock)
+    eng.handle(msg("a@s.whatsapp.net", None, message_id="m1"))
+
+    clock.advance(timedelta(minutes=10))
+    with caplog.at_level(_logging.INFO):
+        eng.sweep_pending_captions(clock.now())
+
+    assert "expirée" in caplog.text
+    assert "aurait expulsé" in caplog.text

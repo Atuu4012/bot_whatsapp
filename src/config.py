@@ -31,6 +31,7 @@ class Config:
     grace_period_seconds: int
     caption_grace_period_seconds: int
     gap_warning_delay_seconds: int
+    max_gap_numbers: int
     tier1_hours: int
     tier2_days: int
     prescription_days: int
@@ -47,6 +48,7 @@ def load_config(env_path: str | Path | None = None) -> Config:
         grace_period_seconds=int(os.environ.get("GRACE_PERIOD_SECONDS", "90")),
         caption_grace_period_seconds=int(os.environ.get("CAPTION_GRACE_PERIOD_SECONDS", "300")),
         gap_warning_delay_seconds=int(os.environ.get("GAP_WARNING_DELAY_SECONDS", "30")),
+        max_gap_numbers=int(os.environ.get("MAX_GAP_NUMBERS", "5")),
         tier1_hours=int(os.environ.get("TIER1_HOURS", "24")),
         tier2_days=int(os.environ.get("TIER2_DAYS", "7")),
         prescription_days=int(os.environ.get("PRESCRIPTION_DAYS", "90")),

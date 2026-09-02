@@ -44,6 +44,7 @@ def build_engine(config: Config, db: Database, gateway: WhatsAppGateway) -> Engi
         grace_period=timedelta(seconds=config.grace_period_seconds),
         caption_grace_period=timedelta(seconds=config.caption_grace_period_seconds),
         gap_warning_delay=timedelta(seconds=config.gap_warning_delay_seconds),
+        max_gap=config.max_gap_numbers,
         tiers={1: timedelta(hours=config.tier1_hours), 2: timedelta(days=config.tier2_days)},
         prescription=timedelta(days=config.prescription_days),
     )

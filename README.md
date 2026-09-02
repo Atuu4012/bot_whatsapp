@@ -16,7 +16,7 @@ privée* plus bas).
 |---|---|
 | **Valider** | Un message conforme = 1 photo + le(s) numéro(s) attendu(s) (compteur + 1, éventuellement plusieurs numéros consécutifs pour rattraper plusieurs bières d'un coup), avec un peu de texte/emoji toléré autour. Légende oubliée ? Le numéro envoyé juste après dans un message séparé complète la photo. |
 | **Sanctionner** | Message non conforme → DM d'explication puis expulsion |
-| **Rattraper** | Numéro sauté (jusqu'à 50) → la bière est comptée quand même, le trou est comblé par une ligne « - » et l'auteur reçoit un simple avertissement. S'il corrige la légende de sa photo, la bière est renumérotée et le « - » se décale vers le numéro devenu manquant — sans prévenir ceux qui ont posté entre-temps, qui n'y sont pour rien. |
+| **Rattraper** | Numéro sauté (jusqu'à `MAX_GAP_NUMBERS`, 5 par défaut) → la bière est comptée quand même, le trou est comblé par une ligne « - » et l'auteur reçoit un simple avertissement. S'il corrige la légende de sa photo, la bière est renumérotée et le « - » se décale vers le numéro devenu manquant — sans prévenir ceux qui ont posté entre-temps, qui n'y sont pour rien. |
 | **Compter** | Le compteur est toujours `MAX(number)` en base, jamais une variable en mémoire |
 | **Reconnaître** | Un membre qui poste pour la première fois adopte automatiquement l'historique importé à son nom (`scripts/match_members.py` pour le reste) |
 | **Célébrer** | Message automatique dans le groupe aux paliers (1000, 2500, 5000, tous les 500…) |
@@ -111,6 +111,7 @@ recopie tel quel sur la machine qui hébergera le bot en 24/7.
 | `DRY_RUN` | `true` pendant l'observation. Voir le tableau de l'étape 5. |
 | `DB_PATH` | `data/beerbot.db`. Mets une base à part (`data/beerbot-test.db`) si tu joues sur un groupe de test. |
 | `GAP_WARNING_DELAY_SECONDS` | Délai avant d'avertir d'un numéro sauté — le temps de se corriger soi-même. |
+| `MAX_GAP_NUMBERS` | Combien de numéros sautés on accepte de combler par des « - ». Au-delà, c'est traité comme une faute de frappe (« 47 » pour « 13 ») et le message part en sanction. |
 
 ### 4. Caler le compteur — avant **chaque** lancement
 
