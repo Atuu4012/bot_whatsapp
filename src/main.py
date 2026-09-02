@@ -82,7 +82,7 @@ def start_scheduler(
     # rattrape aussi ce qui a expiré pendant une coupure du bot (§11).
     def process_returns_job() -> None:
         with db.lock:
-            process_returns(db, gateway, config.group_jid, datetime.now())
+            process_returns(db, gateway, config.group_jid, datetime.now(), config.dry_run)
 
     scheduler.add_job(
         process_returns_job,

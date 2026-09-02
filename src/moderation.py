@@ -31,13 +31,30 @@ TIER_NOTICES = {
 }
 
 
+def send_dm_or_log(
+    gateway: WhatsAppGateway, jid: str, text: str, dry_run: bool, what: str
+) -> None:
+    """Envoie un DM, ou journalise son contenu exact en mode observation.
+
+    Relire les textes avant activation est le seul moyen de vérifier qu'on
+    n'enverra pas une explication à côté de la plaque — un DM part chez de
+    vraies personnes, on ne le découvre pas le jour du basculement.
+    """
+    if dry_run:
+        log.info("DRY_RUN : DM à %s (%s) NON envoyé, contenu :\n%s", jid, what, text)
+        return
+    gateway.send_dm(jid, text)
+
+
 def _tier_notice(kick_count: int) -> str:
     return TIER_NOTICES.get(kick_count, TIER_NOTICES[3])
 
 
 def build_kick_dm(reason: str, kick_count: int) -> str:
     return (
-        f"🍺 Tu viens d'être retiré du groupe : {REASONS[reason]}.\n\n"
+        # Les motifs portent déjà leur ponctuation finale : en rajouter une
+        # donnait « il faut le numéro avec !. »
+        f"🍺 Tu viens d'être retiré du groupe : {REASONS[reason]}\n\n"
         "Règle unique : une photo de ta bière, en légende le numéro suivant. "
         "Rien d'autre.\n\n"
         f"{_tier_notice(kick_count)}"
@@ -108,31 +125,50 @@ def moderate(
         jid, reason, member.kick_count, raw_content,
     )
 
+    send_dm_or_log(gateway, jid, build_kick_dm(reason, member.kick_count), dry_run, "expulsion")
     if dry_run:
         return member
 
-    gateway.send_dm(jid, build_kick_dm(reason, member.kick_count))
     gateway.remove_participant(group, jid)
     return member
 
 
-def process_returns(db: Database, gateway: WhatsAppGateway, group: str, now: datetime) -> None:
+def process_returns(
+    db: Database, gateway: WhatsAppGateway, group: str, now: datetime, dry_run: bool = False
+) -> None:
     """Job périodique : réintègre tout `banned_until` déjà expiré, y compris
-    ceux accumulés pendant une coupure (pas seulement la dernière heure)."""
+    ceux accumulés pendant une coupure (pas seulement la dernière heure).
+
+    En mode observation il n'y a normalement aucun ban à traiter — mais si
+    la base en garde d'un passage en réel, rien ne doit sortir : on se
+    contente de journaliser ce qui serait fait.
+    """
 
     for member in db.expired_bans(now):
+        log.info(
+            "%s %s dans le groupe",
+            "DRY_RUN : aurait réintégré" if dry_run else "réintégration de",
+            member.jid,
+        )
         try:
-            gateway.add_participant(group, member.jid)
-            gateway.send_dm(
+            if not dry_run:
+                gateway.add_participant(group, member.jid)
+            send_dm_or_log(
+                gateway,
                 member.jid,
                 "🍺 Ta mise à l'écart est terminée, te revoilà. "
                 "Attention à la légende cette fois.",
+                dry_run,
+                "réintégration",
             )
         except AddParticipantError:
             member.readd_failed = True
-            gateway.send_dm(
+            send_dm_or_log(
+                gateway,
                 member.jid,
                 f"🍺 Tu peux revenir : {gateway.group_invite_link(group)}",
+                dry_run,
+                "lien de secours",
             )
 
         member.banned_until = None
@@ -185,7 +221,6 @@ def warn_skipped_numbers(
         "DRY_RUN : aurait averti" if dry_run else "avertissement envoyé à",
         jid, missing[0], missing[-1],
     )
-    if dry_run:
-        return
-
-    gateway.send_dm(jid, build_gap_warning(missing, posted))
+    send_dm_or_log(
+        gateway, jid, build_gap_warning(missing, posted), dry_run, "numéro sauté"
+    )

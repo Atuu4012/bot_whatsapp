@@ -1,11 +1,22 @@
+import logging
 from datetime import datetime, timedelta
 
 import pytest
 
 from src.db import Database, Member
 from src.gateway import AddParticipantError
-from src.moderation import apply_sanction, moderate, process_returns
+from src.moderation import (
+    REASONS,
+    apply_sanction,
+    build_kick_dm,
+    moderate,
+    process_returns,
+    warn_skipped_numbers,
+)
 from tests.fakes import FakeGateway
+
+GROUP = "group@g.us"
+NOW = datetime(2026, 1, 1, 12)
 
 
 @pytest.fixture
@@ -150,3 +161,53 @@ def test_process_returns_falls_back_to_invite_link_on_add_failure(db):
     member = db.get_member("a@s.whatsapp.net")
     assert member.readd_failed is True
     assert member.banned_until is None
+
+
+def test_dry_run_journalise_le_texte_exact_du_dm(caplog):
+    """Avant d'activer, on doit pouvoir relire ce qui partirait vraiment."""
+    db = Database(":memory:")
+    gw = FakeGateway()
+
+    with caplog.at_level(logging.INFO, logger="src.moderation"):
+        moderate(db, gw, GROUP, "a@s.whatsapp.net", "NO_CAPTION", None, NOW, dry_run=True)
+
+    assert gw.dms == []
+    assert "NON envoyé" in caplog.text
+    assert "il faut le numéro avec" in caplog.text  # le corps du DM d'expulsion
+    assert "réintégré automatiquement dans 24 h" in caplog.text  # le palier d'escalade
+
+
+def test_dry_run_journalise_lavertissement_de_numero_saute(caplog):
+    db = Database(":memory:")
+    gw = FakeGateway()
+
+    with caplog.at_level(logging.INFO, logger="src.moderation"):
+        warn_skipped_numbers(db, gw, "a@s.whatsapp.net", [7], (8,), "8", NOW, dry_run=True)
+
+    assert gw.dms == []
+    assert "le numéro 7 manque" in caplog.text
+
+
+def test_dry_run_ne_reintegre_personne_mais_le_dit(caplog):
+    db = Database(":memory:")
+    db.save_member(
+        Member(jid="a@s.whatsapp.net", banned_until=NOW - timedelta(hours=1))
+    )
+
+    gw = FakeGateway()
+    with caplog.at_level(logging.INFO, logger="src.moderation"):
+        process_returns(db, gw, GROUP, NOW, dry_run=True)
+
+    assert gw.added == []
+    assert gw.dms == []
+    assert "aurait réintégré" in caplog.text
+    assert "te revoilà" in caplog.text
+
+
+@pytest.mark.parametrize("reason", list(REASONS))
+def test_aucun_dm_ne_double_sa_ponctuation(reason):
+    """Les motifs finissent déjà par « ! » ou « . »."""
+    texte = build_kick_dm(reason, 1)
+
+    assert " !." not in texte
+    assert ".." not in texte
