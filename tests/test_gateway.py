@@ -60,6 +60,7 @@ def test_photo_avec_legende():
     assert msg.message_id == "3A128BD6D85FC47AE178"
     assert msg.has_image is True
     assert msg.caption == "29"
+    assert msg.message_type == "imageMessage"
     assert msg.push_name == "Arthur Parizot"
     assert msg.is_revoked is False
     assert msg.is_system is False
@@ -83,6 +84,7 @@ def test_texte_seul():
 
     assert msg.has_image is False
     assert msg.caption == "28"
+    assert msg.message_type == "conversation"
 
 
 def test_texte_cite_arrive_en_extended_text():

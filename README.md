@@ -2,9 +2,10 @@
 
 Bot de modération pour un groupe WhatsApp où chaque bière se poste en photo,
 avec le numéro suivant en légende. Un message qui ne respecte pas la règle
-(pas de photo, pas de légende, mauvais numéro) vaut un avertissement en DM
-puis une expulsion du groupe, avec réintégration automatique après un délai
-qui augmente à chaque récidive.
+(pas de photo, pas de légende, mauvais numéro) est compté comme une
+infraction. Personne n'est jamais expulsé et les avertissements privés sont
+désactivés par défaut. Les messages texte qui ne portent aucun numéro sont
+effacés du groupe.
 
 Le plan détaillé (architecture, choix techniques, risques) vit en local dans
 `plan-bot-biere.md`, volontairement gardé hors du dépôt Git (voir *Vie
@@ -14,17 +15,21 @@ privée* plus bas).
 
 | Fonction | Détail |
 |---|---|
-| **Valider** | Un message conforme = 1 photo + le(s) numéro(s) attendu(s) (compteur + 1, éventuellement plusieurs numéros consécutifs pour rattraper plusieurs bières d'un coup), avec un peu de texte/emoji toléré autour. Légende oubliée ? Le numéro envoyé juste après dans un message séparé complète la photo. |
-| **Sanctionner** | Message non conforme → DM d'explication puis expulsion |
-| **Rattraper** | Numéro sauté (jusqu'à `MAX_GAP_NUMBERS`, 5 par défaut) → la bière est comptée quand même, le trou est comblé par une ligne « - » et l'auteur reçoit un simple avertissement. S'il corrige la légende de sa photo, la bière est renumérotée et le « - » se décale vers le numéro devenu manquant — sans prévenir ceux qui ont posté entre-temps, qui n'y sont pour rien. |
+| **Valider** | Un message conforme = 1 photo + le(s) numéro(s) attendu(s) (compteur + 1, éventuellement plusieurs numéros consécutifs pour rattraper plusieurs bières d'un coup), avec un peu de texte/emoji toléré autour. |
+| **Recoller** | La photo et son numéro n'ont pas à voyager ensemble, ni dans cet ordre : légende oubliée puis numéro envoyé juste après, ou numéro annoncé d'abord et photo derrière — les deux comptent pour une seule bière, sans infraction. La fenêtre dure `CAPTION_GRACE_PERIOD_SECONDS`. |
+| **Réparer** | Une photo dont le numéro ne fait que remplacer un « - » est acceptée : c'est le geste normal de qui vient de sauter un numéro et repose la bière manquante. |
+| **Compter les écarts** | Message non conforme → infraction enregistrée. Aucun avertissement privé n'est envoyé par défaut (`SEND_WARNINGS=false`). Jamais d'expulsion. Un message dont le numéro est **déjà pris** n'est jamais une faute : il n'ajoute rien à la séquence, donc il est simplement ignoré. |
+| **Nettoyer** | Un message texte sans le moindre numéro est supprimé pour tout le monde. « 986 », « 1222 enfin !! », « 3211 (je m'étais trompé) » restent : ils portent un numéro. Les admins ne sont jamais touchés. |
+| **Rattraper** | Numéro sauté (jusqu'à `MAX_GAP_NUMBERS`) → la bière est comptée quand même et le trou comblé par une ligne « - ». **Rien n'est envoyé à personne** : le saut est seulement consigné dans `notices`. S'il corrige la légende de sa photo, la bière est renumérotée, le « - » se décale vers le numéro devenu manquant, et le relevé disparaît avant même d'avoir été écrit. |
 | **Compter** | Le compteur est toujours `MAX(number)` en base, jamais une variable en mémoire |
-| **Reconnaître** | Un membre qui poste pour la première fois adopte automatiquement l'historique importé à son nom (`scripts/match_members.py` pour le reste) |
+| **Reconnaître** | Un membre qui poste pour la première fois adopte automatiquement l'historique importé à son nom, si le nom correspond exactement (`scripts/match_members.py` et `scripts/merge_members.py` pour le reste) |
 | **Célébrer** | Message automatique dans le groupe aux paliers (1000, 2500, 5000, tous les 500…) |
-| **Statistiquer** | Classements, séries, récap hebdomadaire |
+| **Statistiquer** | Classements et séries de tous les temps ; récap le lundi à 20 h avec le top 3 **des sept derniers jours** |
 
-L'escalade des sanctions : 1ʳᵉ infraction → 24 h (retour auto), 2ᵉ → 7 jours
-(retour auto), 3ᵉ → retour validé par un admin. Une infraction se prescrit
-au bout de 90 jours sans récidive.
+Le compteur d'infractions se prescrit au bout de 90 jours sans récidive
+(`PRESCRIPTION_DAYS`). Les avertissements privés peuvent être activés
+explicitement avec `SEND_WARNINGS=true`; `WARNING_RANK` choisit alors le rang
+qui déclenche le DM.
 
 ## État du projet
 
@@ -37,7 +42,7 @@ au bout de 90 jours sans récidive.
   journalise, il ne sanctionne pas. Rien ne passe en modération réelle avant
   deux semaines de relecture des logs.
 
-180 tests, aucun ne nécessite de connexion WhatsApp.
+224 tests, aucun ne nécessite de connexion WhatsApp.
 
 ## Démarrage rapide
 
@@ -77,8 +82,8 @@ WhatsApp ouvert et sert d'« appareil principal » : le bot s'y rattache comme
    WhatsApp signale comme spam.
 3. Faire enregistrer le numéro dans le répertoire de quelques membres.
 4. Ajouter le bot au groupe. **Ne le passe pas admin tout de suite** : admin
-   ne sert qu'à expulser, et rien ne doit pouvoir expulser pendant
-   l'observation.
+   ne sert qu'à supprimer les messages des autres, et rien ne doit être
+   effacé pendant l'observation.
 5. Laisser le téléphone branché en wifi, écran éteint. S'il ne se reconnecte
    jamais, WhatsApp finit par délier ses appareils.
 
@@ -107,11 +112,13 @@ recopie tel quel sur la machine qui hébergera le bot en 24/7.
 | Clé | À quoi ça sert |
 |---|---|
 | `BOT_GROUP_JID` | Le groupe surveillé, tel qu'affiché par `pair.py`. Tout ce qui vient d'ailleurs (DM, autres groupes) est ignoré. |
-| `ADMIN_JIDS` | Les humains qui peuvent parler librement sans être sanctionnés, séparés par des virgules. |
+| `ADMIN_JIDS` | Les humains qui peuvent parler librement : ni infraction comptée, ni message effacé. Séparés par des virgules. |
 | `DRY_RUN` | `true` pendant l'observation. Voir le tableau de l'étape 5. |
+| `SEND_WARNINGS` | `false` par défaut : aucun avertissement privé n'est envoyé, même quand `DRY_RUN=false`. |
 | `DB_PATH` | `data/beerbot.db`. Mets une base à part (`data/beerbot-test.db`) si tu joues sur un groupe de test. |
-| `GAP_WARNING_DELAY_SECONDS` | Délai avant d'avertir d'un numéro sauté — le temps de se corriger soi-même. |
-| `MAX_GAP_NUMBERS` | Combien de numéros sautés on accepte de combler par des « - ». Au-delà, c'est traité comme une faute de frappe (« 47 » pour « 13 ») et le message part en sanction. |
+| `GAP_WARNING_DELAY_SECONDS` | Délai avant de consigner un numéro sauté — le temps de se corriger soi-même, pour que la table `notices` ne garde pas les trous que personne n'a vus. |
+| `MAX_GAP_NUMBERS` | Combien de numéros sautés on accepte de combler par des « - ». Au-delà, c'est traité comme une faute de frappe (« 47 » pour « 13 ») et le message compte comme une infraction. |
+| `WARNING_RANK` | Si `SEND_WARNINGS=true`, rang de l'infraction qui déclenche un DM. `3` = les deux premières passent en silence. |
 
 ### 4. Caler le compteur — avant **chaque** lancement
 
@@ -125,8 +132,15 @@ attribution.
 python scripts/import_history.py _chat.txt membres.csv data/beerbot.db
 ```
 
-L'import ne réinsère que les numéros absents : le relancer sur une base
-existante est sans danger. Vérifier où en est le compteur :
+L'import ne réinsère que les numéros absents : sur une base déjà à jour, il
+ne touche à rien — aucune bière ne change de main, aucun membre n'est
+recréé. **Arrête le bot avant**, en revanche, pour deux raisons : la dernière
+étape réécrit toute la table des bières, et surtout l'import réclame des
+numéros que le bot est peut-être sur le point de voir passer en direct. Le
+09/09, six personnes ont écopé d'un « mauvais numéro » pour des bières que
+l'import venait de compter à leur place. Le moteur ignore désormais tout
+message dont le numéro est déjà pris, mais le réimport reste une opération
+à bot arrêté. Vérifier où en est le compteur :
 
 ```bash
 python -c "import sqlite3;print(sqlite3.connect('data/beerbot.db').execute('select max(number) from beers').fetchone()[0])"
@@ -141,10 +155,10 @@ python -m src.main
 ```
 
 ```
-WARNING beerbot: DRY_RUN actif : aucune sanction réelle ne sera appliquée.
+WARNING beerbot: DRY_RUN actif : ni avertissement ni suppression réels ne partiront.
 INFO beerbot: BeerBot prêt (groupe=120363XXXXXXXXXXXX@g.us, dry_run=True)
 INFO whatsmeow.Client: Successfully authenticated
-INFO beerbot: photo de Alix  | légende='869' -> ACCEPTED
+INFO beerbot: photo de Alix | id=3A12 type=imageMessage légende='869' -> ACCEPTED
 INFO beerbot: photo de Milos | légende=None -> AWAITING_CAPTION
 INFO beerbot: texte de Milos | légende='870' -> ACCEPTED
 INFO beerbot: photo de Hugzzz | légende='874' -> ACCEPTED_WITH_GAP
@@ -160,9 +174,9 @@ Ce que `DRY_RUN` change :
 |---|---|---|
 | Compter les bières en base | ✅ | ✅ |
 | Journaliser les décisions | ✅ | ✅ |
-| Enregistrer les infractions | ✅ (`action='dry_run'`) | ✅ (`warned` / `kicked`) |
-| DM d'explication, expulsion | ❌ | ✅ |
-| Avertissement « numéro sauté » | ❌ | ✅ |
+| Enregistrer les infractions | ✅ (`action='dry_run'`) | ✅ (`recorded`) |
+| DM d'avertissement (`SEND_WARNINGS=true` et rang `WARNING_RANK`) | ❌ | ❌ par défaut |
+| Suppression des textes hors sujet | ❌ | ✅ |
 | Message de palier, récap hebdo | ❌ | ✅ |
 
 ### 6. Pendant les deux semaines d'observation
@@ -174,12 +188,39 @@ anticipés. Ce qui aurait été sanctionné :
 python -c "import sqlite3;[print(dict(r)) for r in sqlite3.connect('data/beerbot.db').execute('select * from infractions order by created_at desc limit 20')]"
 ```
 
+Deux tables, à ne pas confondre. `infractions` ne contient que des fautes ;
+`notices` ne contient que des relevés : aujourd'hui
+les numéros sautés, consignés pour la relecture du soir, sans message ni
+compteur :
+
+```bash
+python -c "import sqlite3;[print(dict(r)) for r in sqlite3.connect('data/beerbot.db').execute('select * from notices order by created_at desc limit 20')]"
+```
+
 Les membres qui postent se font reconnaître automatiquement. Pour les autres,
 compléter le mapping nom → JID :
 
 ```bash
 python scripts/match_members.py data/beerbot.db membres.csv --export _chat_.txt
 ```
+
+L'adoption automatique ne rapproche que des noms **strictement identiques**,
+et seulement à la première apparition d'un JID. Le reste passe entre les
+mailles et compte double dans les classements : « Alix » de l'export et
+« Alix Peignon » en live, un bouchon né après le JID live, un JID recopié à
+la main avec une coquille. Pour les recoller dans une base déjà en service :
+
+```bash
+python scripts/merge_members.py data/beerbot.db          # propose, n'écrit rien
+python scripts/merge_members.py data/beerbot.db --auto   # applique les noms identiques
+python scripts/merge_members.py data/beerbot.db     --merge alix@unmapped.local 33695628824@s.whatsapp.net
+```
+
+Le script sauvegarde la base avant d'écrire. Il classe ses trouvailles par
+degré de certitude et ne fusionne jamais de lui-même au-delà des noms
+identiques : « Romain » et « Romain Cdc », « Léo » et « Leon » sont
+régulièrement deux personnes différentes, et une fusion à tort se défait
+beaucoup moins facilement qu'elle ne se fait.
 
 ⚠️ **Ne fais pas tourner `scripts/probe_events.py` en même temps que le
 bot** : les deux partagent `data/session.db`, donc l'état du ratchet Signal,
@@ -199,9 +240,10 @@ réimporte un export frais avant de relancer (étape 4).
 
 Dans cet ordre, et pas avant d'avoir relu les logs :
 
-1. Passer le bot **admin** du groupe — sans ça, aucune expulsion n'est possible.
+1. Passer le bot **admin** du groupe — sans ça, il ne peut pas supprimer les
+   messages des autres.
 2. **Annoncer la règle dans le groupe.** Personne ne doit découvrir le bot en
-   se faisant expulser.
+   voyant son message disparaître.
 3. `DRY_RUN=false` dans le `.env`, puis relancer `python -m src.main`.
 4. Verrouiller le groupe : approbation des nouveaux membres, lien
    d'invitation révoqué.
@@ -228,14 +270,14 @@ src/
 ├── db.py           # schéma SQLite + accès aux données
 ├── identity.py     # rapproche l'historique importé des JID réels
 ├── validator.py    # conformité d'un message (photo + légende)
-├── moderation.py   # escalade, DM, kick, réintégration
+├── moderation.py   # compteur d'infractions, unique DM, relevé des sauts
 ├── milestones.py   # paliers et messages de félicitations
-├── stats.py        # classements, séries, récap hebdo
+├── stats.py        # classements, récap hebdo
 └── importer.py     # parsing des exports WhatsApp
 
-tests/              # 180 tests, aucun ne nécessite de connexion WhatsApp
-scripts/            # pair, probe_events, match_members, import_history,
-                    # link_members, replay, backup
+tests/              # 224 tests, aucun ne nécessite de connexion WhatsApp
+scripts/            # pair, probe_events, match_members, merge_members,
+                    # import_history, link_members, replay, backup
 ```
 
 `gateway.py` est la seule pièce qui parle à `neonize` : tout le reste se

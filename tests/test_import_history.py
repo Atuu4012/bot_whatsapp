@@ -1,12 +1,13 @@
 import csv
 import sys
+from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
 from import_history import _sane_numbers, import_history, reconcile  # noqa: E402
 
-from src.db import PLACEHOLDER_JID, PLACEHOLDER_SOURCE, Database  # noqa: E402
+from src.db import PLACEHOLDER_JID, PLACEHOLDER_SOURCE, Beer, Database, Member  # noqa: E402
 from src.importer import parse_export  # noqa: E402
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -306,3 +307,172 @@ def test_reconcile_accepts_a_multi_number_caption_even_with_a_gap_before_it(tmp_
     resolved_numbers = {n for _, _, nums in resolved for n in nums}
     assert resolved_numbers == {176, 178, 181, 182, 183}
     assert corrected == 0
+
+
+def test_une_liste_qui_encadre_ses_photos_les_attribue_toutes(tmp_path):
+    """Cas réel du 09/09 (« 1091-1092 ») : une photo, le texte qui annonce
+    les deux numéros, puis la seconde photo. Le second numéro tombait dans le
+    vide et la bière devenait un « - »."""
+    numbers = _import(
+        tmp_path,
+        "[9/9/26, 10:00:00] Zav: 1 <attached: a.jpg>\n"
+        "[9/9/26, 13:56:09] Zav: <attached: b.jpg>\n"
+        "[9/9/26, 13:56:15] Zav: 2-3\n"
+        "[9/9/26, 13:56:16] Zav: <attached: c.jpg>\n",
+        ["Zav"],
+    )
+    assert numbers == {1, 2, 3}
+
+
+def test_une_liste_encadrant_ses_photos_nen_perd_aucune_en_attribution(tmp_path):
+    export = tmp_path / "export.txt"
+    export.write_text(
+        "[9/9/26, 10:00:00] Zav: 1 <attached: a.jpg>\n"
+        "[9/9/26, 13:56:09] Zav: <attached: b.jpg>\n"
+        "[9/9/26, 13:56:15] Zav: 2-3\n"
+        "[9/9/26, 13:56:16] Zav: <attached: c.jpg>\n",
+        encoding="utf-8",
+    )
+    mapping = tmp_path / "membres.csv"
+    _write_mapping(mapping, ["Zav"])
+    db_path = tmp_path / "beerbot.db"
+
+    import_history(str(export), str(mapping), str(db_path))
+
+    db = Database(str(db_path))
+    auteurs = {r["number"]: r["jid"] for r in db.conn.execute("SELECT number, jid FROM beers")}
+    assert auteurs[2] == "zav@s.whatsapp.net"
+    assert auteurs[3] == "zav@s.whatsapp.net"  # plus de « - » à la place
+    assert PLACEHOLDER_JID not in auteurs.values()
+
+
+def test_plus_de_numeros_que_de_photos_ne_gonfle_pas_le_compteur(tmp_path):
+    """Sans photo derrière, le numéro en trop ne doit pas s'inventer une
+    bière : il reste en attente et ressort comme un trou."""
+    numbers = _import(
+        tmp_path,
+        "[9/9/26, 10:00:00] Zav: 1 <attached: a.jpg>\n"
+        "[9/9/26, 13:56:09] Zav: <attached: b.jpg>\n"
+        "[9/9/26, 13:56:15] Zav: 2-3\n",
+        ["Zav"],
+    )
+    assert numbers == {1, 2}
+
+
+def test_reimport_ne_ressuscite_pas_les_membres_fusionnes(tmp_path):
+    """Un réimport sur une base à jour ne doit rien recréer.
+
+    Sinon les bouchons recollés à la main par `scripts/merge_members.py`
+    réapparaissent à zéro bière et le rapprochement est à refaire.
+    """
+    export = tmp_path / "export.txt"
+    export.write_text(
+        "[1/1/26, 10:00:00] Alix: 1 <attached: a.jpg>\n"
+        "[1/1/26, 10:05:00] Alix: 2 <attached: b.jpg>\n",
+        encoding="utf-8",
+    )
+    mapping = tmp_path / "membres.csv"
+    _write_mapping(mapping, [])  # aucun jid : Alix part en bouchon
+    db_path = tmp_path / "beerbot.db"
+
+    import_history(str(export), str(mapping), str(db_path))
+
+    # Le bouchon est fusionné vers le vrai JID, comme le ferait merge_members.
+    db = Database(str(db_path))
+    db.save_member(Member(jid="336@s.whatsapp.net", push_name="Alix Peignon"))
+    db.merge_member("alix@unmapped.local", "336@s.whatsapp.net")
+    db.close()
+
+    import_history(str(export), str(mapping), str(db_path))
+
+    db = Database(str(db_path))
+    assert db.get_member("alix@unmapped.local") is None
+    assert {r["jid"] for r in db.conn.execute("SELECT DISTINCT jid FROM beers")} == {
+        "336@s.whatsapp.net"
+    }
+
+
+def test_un_import_reprend_les_bieres_cachees_derriere_un_tiret(tmp_path):
+    """Un « - » dit « cette bière existe, on ignore par qui ». L'export le
+    sait : il doit pouvoir la lui reprendre. Sans ça, tout ce que le bot a
+    manqué en direct — les bières d'admin, notamment — restait anonyme."""
+    export = tmp_path / "export.txt"
+    export.write_text(
+        "[1/1/26, 10:00:00] Arthur: 1 <attached: a.jpg>\n"
+        "[1/1/26, 10:01:00] Arthur: 2 <attached: b.jpg>\n"
+        "[1/1/26, 10:02:00] Arthur: 3 <attached: c.jpg>\n",
+        encoding="utf-8",
+    )
+    mapping = tmp_path / "membres.csv"
+    _write_mapping(mapping, ["Arthur"])
+    db_path = tmp_path / "beerbot.db"
+
+    # état de départ : le bot n'a vu que la 1 et la 3, la 2 est un « - »
+    db = Database(str(db_path))
+    db.save_member(Member(jid="arthur@s.whatsapp.net"))
+    db.insert_beer(Beer(number=1, jid="arthur@s.whatsapp.net",
+                        posted_at=datetime(2026, 1, 1), source="live"))
+    db.insert_beer(Beer(number=3, jid="arthur@s.whatsapp.net",
+                        posted_at=datetime(2026, 1, 1), source="live"))
+    db.restore_sequence(datetime(2026, 1, 1))
+    assert db.get_beer(2).jid == PLACEHOLDER_JID
+    db.close()
+
+    import_history(str(export), str(mapping), str(db_path))
+
+    db = Database(str(db_path))
+    assert db.get_beer(2).jid == "arthur@s.whatsapp.net"
+    assert db.next_expected_number() == 4
+
+
+def test_un_import_necrase_jamais_la_biere_de_quelquun(tmp_path):
+    """Reprendre un « - », oui ; réattribuer la bière d'un autre, jamais."""
+    export = tmp_path / "export.txt"
+    export.write_text(
+        "[1/1/26, 10:00:00] Arthur: 1 <attached: a.jpg>\n"
+        "[1/1/26, 10:01:00] Arthur: 2 <attached: b.jpg>\n",
+        encoding="utf-8",
+    )
+    mapping = tmp_path / "membres.csv"
+    _write_mapping(mapping, ["Arthur"])
+    db_path = tmp_path / "beerbot.db"
+
+    db = Database(str(db_path))
+    db.save_member(Member(jid="quelquun@s.whatsapp.net"))
+    db.insert_beer(Beer(number=2, jid="quelquun@s.whatsapp.net",
+                        posted_at=datetime(2026, 1, 1), source="live"))
+    db.close()
+
+    import_history(str(export), str(mapping), str(db_path))
+
+    db = Database(str(db_path))
+    assert db.get_beer(2).jid == "quelquun@s.whatsapp.net"
+
+
+def test_un_numero_aberrant_ne_fabrique_pas_un_desert_de_tirets(tmp_path):
+    """Cas réel du 15/10 : deux messages annoncent 2787 et 2788 alors que le
+    compteur en était à 2686. Sans plafond, l'import les acceptait et
+    comblait les cinquante-deux numéros intermédiaires par des « - »."""
+    numbers = _import(
+        tmp_path,
+        "[1/1/26, 10:00:00] Zav: 1 <attached: a.jpg>\n"
+        "[1/1/26, 10:01:00] Zav: 2 <attached: b.jpg>\n"
+        "[1/1/26, 10:02:00] Zav: 500 <attached: c.jpg>\n"   # coquille
+        "[1/1/26, 10:03:00] Zav: 3 <attached: d.jpg>\n",
+        ["Zav"],
+    )
+
+    assert numbers == {1, 2, 3}  # ni 500, ni les 497 « - » derrière lui
+
+
+def test_un_trou_plausible_reste_accepte(tmp_path):
+    """Le plafond ne doit pas tuer le rattrapage légitime : un saut court
+    reste un trou, pas une coquille."""
+    numbers = _import(
+        tmp_path,
+        "[1/1/26, 10:00:00] Zav: 1 <attached: a.jpg>\n"
+        "[1/1/26, 10:01:00] Zav: 6 <attached: b.jpg>\n",   # 5 d'écart
+        ["Zav"],
+    )
+
+    assert 6 in numbers

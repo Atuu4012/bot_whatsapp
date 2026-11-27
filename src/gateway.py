@@ -25,7 +25,7 @@ REVOKE = 0
 
 # Champs qui ne constituent pas un message visible dans le groupe : une
 # réaction, un accusé de protocole ou un vote ne doivent pas être jugés par
-# le moteur — sinon un simple pouce levé vaudrait une expulsion.
+# le moteur — sinon un simple pouce levé vaudrait une infraction.
 NON_MESSAGE_FIELDS = frozenset(
     {
         "messageContextInfo",
@@ -39,17 +39,6 @@ NON_MESSAGE_FIELDS = frozenset(
         "secretEncryptedMessage",
     }
 )
-
-
-class AddParticipantError(Exception):
-    """Levée quand l'ajout direct d'un participant est refusé (confidentialité)."""
-
-
-@dataclass
-class Participant:
-    jid: str
-    push_name: str | None = None
-    is_admin: bool = False
 
 
 @dataclass
@@ -66,6 +55,12 @@ class IncomingMessage:
     # vient forcément du groupe. Le moteur s'en sert pour ne juger que le
     # groupe surveillé : le bot reçoit aussi ses DM et ses autres groupes.
     chat: str | None = None
+    # Identité sous laquelle WhatsApp a signé le message, telle quelle : sur
+    # ce groupe c'est un LID, là où `jid` porte le numéro. Supprimer un
+    # message exige de désigner son auteur par cette forme-là, pas par
+    # l'autre. None pour l'historique importé, qui ne se supprime pas.
+    sender_key_jid: str | None = None
+    message_type: str | None = None
 
 
 MESSAGE_EDIT = "Message Edit"  # useCase whatsmeow (msgsecret.go)
@@ -260,6 +255,8 @@ def to_incoming(event, secrets: MessageSecrets | None = None) -> IncomingMessage
         is_system=False,
         is_revoked=is_revoked,
         chat=canonical_jid(source.Chat),
+        sender_key_jid=sender,
+        message_type=next(iter(sorted(posed - NON_MESSAGE_FIELDS)), None),
     )
 
 
@@ -277,17 +274,9 @@ class WhatsAppGateway(Protocol):
 
     def send_dm(self, jid: str, text: str) -> None: ...
 
-    def remove_participant(self, group: str, jid: str) -> None: ...
-
-    def add_participant(self, group: str, jid: str) -> None:
-        """Doit lever AddParticipantError si l'ajout direct est refusé."""
+    def delete_message(self, chat: str, sender: str, message_id: str) -> None:
+        """Supprime un message pour tout le monde (exige le bot admin)."""
         ...
-
-    def group_invite_link(self, group: str) -> str: ...
-
-    def revoke_invite_link(self, group: str) -> None: ...
-
-    def list_participants(self, group: str) -> list[Participant]: ...
 
 
 class NeonizeGateway:
@@ -332,48 +321,8 @@ class NeonizeGateway:
     def send_dm(self, jid: str, text: str) -> None:
         self.client.send_message(_parse_jid(jid), text)
 
-    def remove_participant(self, group: str, jid: str) -> None:
-        from neonize.utils.enum import ParticipantChange  # import différé
-
-        self.client.update_group_participants(
-            _parse_jid(group), [_parse_jid(jid)], ParticipantChange.REMOVE
-        )
-
-    def add_participant(self, group: str, jid: str) -> None:
-        from neonize.utils.enum import ParticipantChange  # import différé
-
-        try:
-            results = self.client.update_group_participants(
-                _parse_jid(group), [_parse_jid(jid)], ParticipantChange.ADD
-            )
-        except Exception as exc:  # noqa: BLE001 — remappé en erreur de domaine
-            raise AddParticipantError(str(exc)) from exc
-
-        # whatsmeow ne lève pas quand la personne refuse les ajouts directs :
-        # il renvoie un code d'erreur par participant (403 dans ce cas). Sans
-        # cette lecture, la réintégration passerait pour un succès et le lien
-        # d'invitation de secours ne partirait jamais (§8.5).
-        for participant in results:
-            if participant.Error:
-                raise AddParticipantError(f"{jid} : code {participant.Error}")
-
-    def group_invite_link(self, group: str) -> str:
-        return self.client.get_group_invite_link(_parse_jid(group))
-
-    def revoke_invite_link(self, group: str) -> None:
-        # Pas de méthode dédiée côté neonize : la révocation est un drapeau
-        # du même appel, qui renvoie le nouveau lien (dont on n'a que faire).
-        self.client.get_group_invite_link(_parse_jid(group), revoke=True)
-
-    def list_participants(self, group: str) -> list[Participant]:
-        info = self.client.get_group_info(_parse_jid(group))
-        return [
-            Participant(
-                # Même choix que sender_jid : le numéro plutôt que le LID,
-                # pour rester raccord avec les JID du reste de la base.
-                jid=canonical_jid(p.PhoneNumber if p.PhoneNumber.User else p.JID),
-                push_name=p.DisplayName or None,
-                is_admin=p.IsAdmin or p.IsSuperAdmin,
-            )
-            for p in info.Participants
-        ]
+    def delete_message(self, chat: str, sender: str, message_id: str) -> None:
+        # `sender` doit être l'identité qui figure dans la clé du message —
+        # le LID ici — sinon whatsmeow révoque dans le vide : la requête
+        # part, WhatsApp l'ignore, et le message reste affiché pour tous.
+        self.client.revoke_message(_parse_jid(chat), _parse_jid(sender), message_id)

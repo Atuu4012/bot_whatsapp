@@ -20,10 +20,8 @@ CREATE TABLE IF NOT EXISTS members (
     push_name           TEXT,
     joined_at           TEXT,
     is_active           INTEGER NOT NULL DEFAULT 1,
-    kick_count          INTEGER NOT NULL DEFAULT 0,
-    banned_until        TEXT,
-    last_infraction_at  TEXT,
-    readd_failed        INTEGER NOT NULL DEFAULT 0
+    infraction_count    INTEGER NOT NULL DEFAULT 0,
+    last_infraction_at  TEXT
 );
 
 CREATE TABLE IF NOT EXISTS beers (
@@ -39,6 +37,20 @@ CREATE TABLE IF NOT EXISTS infractions (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     jid           TEXT NOT NULL,
     reason        TEXT NOT NULL,
+    raw_content   TEXT,
+    action        TEXT NOT NULL,
+    created_at    TEXT NOT NULL
+);
+
+-- Les messages que le bot envoie sans rien reprocher à personne : pour
+-- l'instant, l'avis « tu as sauté un numéro, tu peux encore réparer ». Table
+-- à part, et pas une ligne de plus dans `infractions` : y ranger un avis
+-- revenait à lire « il a reçu un DM dès sa première infraction » là où il
+-- n'en avait aucune.
+CREATE TABLE IF NOT EXISTS notices (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    jid           TEXT NOT NULL,
+    kind          TEXT NOT NULL,
     raw_content   TEXT,
     action        TEXT NOT NULL,
     created_at    TEXT NOT NULL
@@ -76,10 +88,8 @@ class Member:
     push_name: str | None = None
     joined_at: datetime | None = None
     is_active: bool = True
-    kick_count: int = 0
-    banned_until: datetime | None = None
+    infraction_count: int = 0
     last_infraction_at: datetime | None = None
-    readd_failed: bool = False
 
     @classmethod
     def from_row(cls, row: sqlite3.Row) -> "Member":
@@ -89,10 +99,8 @@ class Member:
             push_name=row["push_name"],
             joined_at=_str_to_dt(row["joined_at"]),
             is_active=bool(row["is_active"]),
-            kick_count=row["kick_count"],
-            banned_until=_str_to_dt(row["banned_until"]),
+            infraction_count=row["infraction_count"],
             last_infraction_at=_str_to_dt(row["last_infraction_at"]),
-            readd_failed=bool(row["readd_failed"]),
         )
 
 
@@ -136,7 +144,39 @@ class Database:
 
     def init_schema(self) -> None:
         self.conn.executescript(SCHEMA)
+        self._migrate()
         self.conn.commit()
+
+    def _migrate(self) -> None:
+        """Aligne une base antérieure sur le schéma courant.
+
+        `kick_count` datait du temps où une infraction valait une expulsion.
+        Le bot ne retire plus personne du groupe : le compteur n'a pas changé
+        de sens, seulement de conséquence, et garder son ancien nom
+        laisserait croire à un kick qui n'arrive jamais. `banned_until` et
+        `readd_failed`, eux, ne servent plus à rien — on les laisse en place
+        plutôt que de les supprimer, une colonne oubliée ne coûte rien alors
+        qu'un DROP est irréversible.
+        """
+        colonnes = {r["name"] for r in self.conn.execute("PRAGMA table_info(members)")}
+        if "kick_count" in colonnes and "infraction_count" not in colonnes:
+            self.conn.execute(
+                "ALTER TABLE members RENAME COLUMN kick_count TO infraction_count"
+            )
+
+        # Les avis « numéro sauté » ont d'abord été rangés parmi les
+        # infractions. Ils n'en sont pas : ils ne font pas avancer le
+        # compteur et partent à chaque fois. On les déménage.
+        self.conn.execute(
+            """
+            INSERT INTO notices (jid, kind, raw_content, action, created_at)
+            SELECT jid, reason, raw_content,
+                   CASE action WHEN 'dry_run' THEN 'dry_run' ELSE 'sent' END,
+                   created_at
+            FROM infractions WHERE reason = 'SKIPPED_NUMBER'
+            """
+        )
+        self.conn.execute("DELETE FROM infractions WHERE reason = 'SKIPPED_NUMBER'")
 
     def close(self) -> None:
         self.conn.close()
@@ -154,17 +194,15 @@ class Database:
             """
             INSERT INTO members (
                 jid, display_name, push_name, joined_at, is_active,
-                kick_count, banned_until, last_infraction_at, readd_failed
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                infraction_count, last_infraction_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(jid) DO UPDATE SET
                 display_name = excluded.display_name,
                 push_name = excluded.push_name,
                 joined_at = excluded.joined_at,
                 is_active = excluded.is_active,
-                kick_count = excluded.kick_count,
-                banned_until = excluded.banned_until,
-                last_infraction_at = excluded.last_infraction_at,
-                readd_failed = excluded.readd_failed
+                infraction_count = excluded.infraction_count,
+                last_infraction_at = excluded.last_infraction_at
             """,
             (
                 member.jid,
@@ -172,20 +210,11 @@ class Database:
                 member.push_name,
                 _dt_to_str(member.joined_at),
                 int(member.is_active),
-                member.kick_count,
-                _dt_to_str(member.banned_until),
+                member.infraction_count,
                 _dt_to_str(member.last_infraction_at),
-                int(member.readd_failed),
             ),
         )
         self.conn.commit()
-
-    def expired_bans(self, now: datetime) -> list[Member]:
-        rows = self.conn.execute(
-            "SELECT * FROM members WHERE banned_until IS NOT NULL AND banned_until <= ?",
-            (_dt_to_str(now),),
-        ).fetchall()
-        return [Member.from_row(r) for r in rows]
 
     # --- beers ------------------------------------------------------
 
@@ -196,14 +225,6 @@ class Database:
     def last_beer(self) -> Beer | None:
         row = self.conn.execute(
             "SELECT * FROM beers ORDER BY number DESC LIMIT 1"
-        ).fetchone()
-        return Beer.from_row(row) if row else None
-
-    def get_beer_by_message_id(self, message_id: str) -> Beer | None:
-        if message_id is None:
-            return None
-        row = self.conn.execute(
-            "SELECT * FROM beers WHERE message_id = ?", (message_id,)
         ).fetchone()
         return Beer.from_row(row) if row else None
 
@@ -344,6 +365,30 @@ class Database:
             "SELECT * FROM infractions WHERE jid = ? ORDER BY created_at", (jid,)
         ).fetchall()
 
+    # --- avis (rien à reprocher, juste un message envoyé) --------------
+
+    def insert_notice(
+        self,
+        jid: str,
+        kind: str,
+        raw_content: str | None,
+        action: str,
+        created_at: datetime,
+    ) -> None:
+        self.conn.execute(
+            """
+            INSERT INTO notices (jid, kind, raw_content, action, created_at)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (jid, kind, raw_content, action, _dt_to_str(created_at)),
+        )
+        self.conn.commit()
+
+    def notices_for(self, jid: str) -> list[sqlite3.Row]:
+        return self.conn.execute(
+            "SELECT * FROM notices WHERE jid = ? ORDER BY created_at", (jid,)
+        ).fetchall()
+
     # --- milestones ------------------------------------------------
 
     def milestone_hit(self, value: int) -> bool:
@@ -361,16 +406,23 @@ class Database:
 
     # --- stats -------------------------------------------------------
 
-    def leaderboard(self) -> list[sqlite3.Row]:
+    def leaderboard(self, since: datetime | None = None) -> list[sqlite3.Row]:
+        """Classement par nombre de bières, tous temps ou depuis `since`.
+
+        À égalité, l'ordre suit le nom : sans ça, deux personnes à 104 bières
+        échangeraient leurs places d'un message à l'autre sans que rien
+        n'ait bougé.
+        """
+        borne = _dt_to_str(since)
         return self.conn.execute(
             """
             SELECT m.jid,
                    COALESCE(m.push_name, m.display_name, m.jid) AS name,
                    COUNT(*) AS total
             FROM beers b JOIN members m ON m.jid = b.jid
-            WHERE b.source <> ?
+            WHERE b.source <> ? AND (? IS NULL OR b.posted_at >= ?)
             GROUP BY b.jid
-            ORDER BY total DESC
+            ORDER BY total DESC, name
             """,
-            (PLACEHOLDER_SOURCE,),
+            (PLACEHOLDER_SOURCE, borne, borne),
         ).fetchall()

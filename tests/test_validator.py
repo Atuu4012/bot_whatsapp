@@ -3,7 +3,7 @@ from datetime import datetime
 import pytest
 
 from src.gateway import IncomingMessage
-from src.validator import validate
+from src.validator import parse_numbers, validate
 
 
 def img_msg(caption, has_image=True):
@@ -101,11 +101,19 @@ def test_multiple_numbers_with_a_gap_are_rejected():
 
 
 def test_multiple_numbers_with_a_bit_of_text_are_still_wrong_number():
-    # Le texte autour reste dans la limite tolérée, mais 177 et 180 ne se
+    # Le texte autour reste dans la limite tolérée, mais 177 et 183 ne se
     # suivent pas : le rejet vient de la séquence, pas du texte.
-    verdict = validate(img_msg("177 - 180 la prochaine"), 177)
+    verdict = validate(img_msg("177, 183 la prochaine"), 177)
     assert verdict.ok is False
     assert verdict.reason == "WRONG_NUMBER"
+
+
+def test_un_tiret_entre_deux_numeros_se_lit_comme_une_plage():
+    # « 177 - 180 » désigne quatre bières, même avec un commentaire derrière.
+    # C'est la notation qui a bloqué le compteur le 17/09 (« 1406-1417 »).
+    verdict = validate(img_msg("177 - 180 la prochaine"), 177)
+    assert verdict.ok is True
+    assert verdict.numbers == (177, 178, 179, 180)
 
 
 def test_short_comment_around_number_is_accepted_real_example():
@@ -160,3 +168,47 @@ def test_un_bond_invraisemblable_reste_une_faute():
 def test_le_plafond_de_comblement_est_reglable():
     assert validate(img_msg("700"), 658, max_gap=50).reason == "NUMBER_AHEAD"
     assert validate(img_msg("660"), 658, max_gap=1).reason == "WRONG_NUMBER"
+
+
+def test_un_numero_abrege_complete_le_precedent():
+    """Cas réel du 10/09 : « 1106-07 » veut dire 1106 et 1107. Passé le
+    millier, personne ne réécrit le numéro en entier."""
+    assert parse_numbers("1106-07") == (1106, 1107)
+    assert parse_numbers("1106-7") == (1106, 1107)
+    assert parse_numbers("1106-07-08") == (1106, 1107, 1108)
+    assert parse_numbers("1199-200") == (1199, 1200)
+
+
+def test_un_numero_abrege_ne_se_complete_que_sur_le_suivant():
+    """Le garde-fou : sans lui, « 1106 (2 bières) » deviendrait 1106, 1102."""
+    assert parse_numbers("1106 (2 bières)") == (1106, 2)
+    assert parse_numbers("1106 et 3 copains") == (1106, 3)
+
+
+def test_les_suites_ecrites_en_entier_sont_inchangees():
+    assert parse_numbers("1091-1092") == (1091, 1092)
+    assert parse_numbers("999-1000") == (999, 1000)
+    assert parse_numbers("563,564") == (563, 564)
+    assert parse_numbers("2-3") == (2, 3)
+
+
+def test_une_plage_rattrape_toutes_ses_bieres():
+    """Cas réel du 17/09 : « 1406-1417 » veut dire 1406 à 1417, douze bières.
+    Lu comme deux nombres non consécutifs, il a bloqué le compteur vingt
+    bières durant."""
+    assert parse_numbers("1406-1417") == tuple(range(1406, 1418))
+    assert parse_numbers("1406 à 1417") == tuple(range(1406, 1418))
+    assert parse_numbers("1406 - 1417") == tuple(range(1406, 1418))
+
+
+def test_une_plage_invraisemblable_nest_pas_developpee():
+    """Sans plafond, « 10, 500 » vaudrait 491 bières d'un coup."""
+    assert parse_numbers("10, 500") == (10, 500)
+    assert parse_numbers("1406-1500") == (1406, 1500)
+
+
+def test_la_plage_ne_mange_pas_les_autres_notations():
+    assert parse_numbers("1418-19") == (1418, 1419)        # abréviation
+    assert parse_numbers("1106-07") == (1106, 1107)        # abréviation
+    assert parse_numbers("1662, 1663, 1664") == (1662, 1663, 1664)
+    assert parse_numbers("829 (x4)") == (826, 827, 828, 829)

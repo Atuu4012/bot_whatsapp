@@ -64,9 +64,9 @@ def test_sans_push_name_il_ny_a_rien_a_rapprocher():
 
 def test_un_membre_deja_reel_garde_son_compteur_de_sanctions():
     db = _db_avec_bouchon()
-    db.save_member(Member(jid=REEL, push_name="Arthur Parizot", kick_count=2))
+    db.save_member(Member(jid=REEL, push_name="Arthur Parizot", infraction_count=2))
 
     adopt_history(db, REEL, "Arthur Parizot")
 
-    assert db.get_member(REEL).kick_count == 2
+    assert db.get_member(REEL).infraction_count == 2
     assert db.get_beer(1).jid == REEL

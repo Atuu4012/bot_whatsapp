@@ -58,6 +58,57 @@ class Verdict:
     numbers: tuple[int, ...] = field(default_factory=tuple)  # tous les numeros, dans l'ordre
 
 
+# Rattrapage ecrit en plage : « 1406-1417 » = 1406 a 1417. Le separateur
+# peut etre un tiret (droit, demi-cadratin, cadratin) ou un « a ».
+_RANGE_RE = re.compile(r"(?P<debut>\d+)\s*(?:[-–—]|[àa])\s*(?P<fin>\d+)")
+
+
+def _as_range(cleaned: str, tokens: list[str]) -> tuple[int, ...] | None:
+    """Developpe « 1406-1417 » en ses douze numeros, ou None.
+
+    Le meme tiret sert a deux notations : une paire consecutive
+    (« 1091-1092 ») et une plage (« 1406-1417 »). Les deux se lisent pareil
+    des qu'on developpe la plage, du moment qu'elle reste plausible — sans
+    le plafond, « 10, 500 » vaudrait 491 bieres d'un coup.
+
+    Deux nombres et rien d'autre : « 1662, 1663, 1664 » enumere deja tout,
+    et « 1106-07 » abrege le second au lieu de borner une plage (fin plus
+    petit que debut, donc largeur negative : ce n'est pas une plage).
+    """
+    if len(tokens) != 2:
+        return None
+    match = _RANGE_RE.search(cleaned)
+    if match is None:
+        return None
+    debut, fin = int(match["debut"]), int(match["fin"])
+    largeur = fin - debut + 1
+    if not 2 <= largeur <= _MULTIPLIER_MAX_COUNT:
+        return None
+    return tuple(range(debut, fin + 1))
+
+
+def _expand_shorthand(tokens: list[str]) -> tuple[int, ...]:
+    """Complete les numeros abreges d'une suite : « 1106-07 » = 1106, 1107.
+
+    Ecrire la suite en entier est fastidieux passe le millier, et beaucoup
+    n'ecrivent que les derniers chiffres du second numero (« 1106-07 »,
+    « 1199-200 »). On ne complete que si le resultat tombe exactement sur le
+    numero suivant : sans ce garde-fou, « 1106 (2 bieres) » deviendrait
+    1106, 1102.
+    """
+    numbers = [int(tokens[0])]
+    for token in tokens[1:]:
+        precedent = numbers[-1]
+        socle = str(precedent)
+        valeur = int(token)
+        if len(token) < len(socle):
+            complet = int(socle[: len(socle) - len(token)] + token)
+            if complet == precedent + 1:
+                valeur = complet
+        numbers.append(valeur)
+    return tuple(numbers)
+
+
 def parse_numbers(caption: str) -> tuple[int, ...] | None:
     """Extrait le ou les numéros d'une légende, en tolérant du texte/emoji
     autour tant qu'il en reste peu. Retourne None si aucun numéro n'est
@@ -80,9 +131,12 @@ def parse_numbers(caption: str) -> tuple[int, ...] | None:
         # multiplicateur douteux (« 6x9 », « 2x50cl »…) : on retombe sur
         # l'extraction classique des chiffres ci-dessous.
 
-    numbers = tuple(int(tok) for tok in _DIGITS_RE.findall(cleaned))
-    if not numbers:
+    tokens = _DIGITS_RE.findall(cleaned)
+    if not tokens:
         return None
+
+    plage = _as_range(cleaned, tokens)
+    numbers = plage if plage is not None else _expand_shorthand(tokens)
 
     remainder = _DIGITS_RE.sub(" ", cleaned)
     extra_words = [w for w in remainder.split() if w.strip(",.-")]

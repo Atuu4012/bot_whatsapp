@@ -15,12 +15,13 @@ def _config(**overrides) -> Config:
         db_path=":memory:",
         session_path=":memory:",
         dry_run=True,
+        send_warnings=False,
         grace_period_seconds=90,
         caption_grace_period_seconds=300,
         gap_warning_delay_seconds=30,
         max_gap_numbers=5,
-        tier1_hours=24,
-        tier2_days=7,
+        warning_rank=2,
+        resync_quorum=3,
         prescription_days=90,
     )
     defaults.update(overrides)
@@ -30,7 +31,7 @@ def _config(**overrides) -> Config:
 def test_build_engine_wires_config_into_engine():
     config = _config(
         grace_period_seconds=42, caption_grace_period_seconds=123,
-        tier1_hours=1, tier2_days=2, prescription_days=3,
+        warning_rank=3, prescription_days=3,
     )
     db = Database(":memory:")
     gw = FakeGateway()
@@ -39,12 +40,13 @@ def test_build_engine_wires_config_into_engine():
 
     assert engine.group == "group@g.us"
     assert engine.dry_run is True
+    assert engine.send_warnings is False
     assert engine.admin_jids == frozenset({"admin@s.whatsapp.net"})
     assert engine.grace_period == timedelta(seconds=42)
     assert engine.caption_grace_period == timedelta(seconds=123)
     assert engine.gap_warning_delay == timedelta(seconds=30)
     assert engine.max_gap == 5
-    assert engine.tiers == {1: timedelta(hours=1), 2: timedelta(days=2)}
+    assert engine.warning_rank == 3
     assert engine.prescription == timedelta(days=3)
 
 
@@ -58,17 +60,34 @@ def test_start_scheduler_registers_expected_jobs():
     try:
         job_ids = {job.id for job in scheduler.get_jobs()}
         assert job_ids == {
-            "process_returns",
             "sweep_pending_captions",
-            "sweep_pending_warnings",
+            "sweep_pending_numbers",
+            "sweep_pending_gaps",
             "weekly_recap",
         }
     finally:
         scheduler.shutdown(wait=False)
 
 
+def test_weekly_recap_est_planifiee_le_lundi_a_20h():
+    """Le jour et l'heure sont une décision, pas un détail : la récap se lit
+    le lundi soir, quand la semaine écoulée est complète."""
+    db = Database(":memory:")
+    gw = FakeGateway()
+    config = _config()
+
+    scheduler = start_scheduler(db, gw, config, build_engine(config, db, gw))
+    try:
+        champs = {f.name: str(f) for f in scheduler.get_job("weekly_recap").trigger.fields}
+    finally:
+        scheduler.shutdown(wait=False)
+
+    assert champs["day_of_week"] == "mon"
+    assert champs["hour"] == "20"
+
+
 def test_weekly_recap_ne_poste_rien_en_dry_run():
-    """Une récap surgissant un dimanche soir trahirait un bot en observation."""
+    """Une récap surgissant un lundi soir trahirait un bot en observation."""
     config = _config(dry_run=True)
     db = Database(":memory:")
     gw = FakeGateway()
@@ -115,6 +134,7 @@ def test_le_handler_traite_et_journalise_la_decision(caplog):
 
     assert db.next_expected_number() == 2
     assert "Alix" in caplog.text
+    assert "id=m1 type=imageMessage" in caplog.text
     assert "ACCEPTED" in caplog.text
 
 

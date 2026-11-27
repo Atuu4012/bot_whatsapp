@@ -2,9 +2,11 @@
 """Rejoue un export WhatsApp dans le moteur, sans connexion réelle.
 
 Sert à vérifier les règles de validation contre l'historique réel avant
-toute mise en prod (voir §13.3 du plan) : combien de kicks auraient eu
-lieu, et pourquoi. N'écrit jamais dans data/beerbot.db — tout tourne en
-mémoire avec un FakeGateway.
+toute mise en prod (voir §13.3 du plan) : combien d'avertissements
+seraient partis, combien de messages auraient été effacés, et pourquoi.
+Le seul DM possible est celui du rang d'avertissement.
+N'écrit jamais dans data/beerbot.db — tout tourne en mémoire avec un
+FakeGateway.
 
 Usage :
     python scripts/replay.py chemin/vers/export.txt
@@ -32,9 +34,9 @@ def replay(export_path: str) -> None:
     db = Database(":memory:")
     gw = FakeGateway()
     clock = FakeClock(entries[0].ts)
-    # dry_run=False ici : c'est le seul moyen de voir les DM/kicks simulés
-    # dans le FakeGateway (en dry run réel, moderation.moderate() ne les
-    # déclenche jamais — voir §8.4). Comme le gateway est faux, rien de réel
+    # dry_run=False ici : c'est le seul moyen de voir les DM et les
+    # suppressions simulés dans le FakeGateway (en dry run réel, ils ne
+    # partent jamais — voir §8.4). Comme le gateway est faux, rien de réel
     # ne se passe : c'est justement le but de ce script.
     engine = Engine(db=db, gateway=gw, group="replay@g.us", dry_run=False, clock=clock)
 
@@ -43,12 +45,21 @@ def replay(export_path: str) -> None:
         jid = f"{entry.author}@import.local"
         engine.handle(to_message(entry, jid=jid, message_id=f"import-{i}"))
 
+    # Les photos et les numéros laissés en attente à la fin du rejeu n'ont
+    # jamais vu passer leur balayage : on le déclenche une dernière fois,
+    # sinon la fin de l'export fausserait le compte des infractions.
+    fin = entries[-1].ts + engine.caption_grace_period * 2
+    engine.sweep_pending_captions(fin)
+    engine.sweep_pending_numbers(fin)
+    engine.sweep_pending_gaps(fin)
+
     print(f"{len(entries)} messages rejoués (hors messages système)")
-    print(f"{len(gw.kicked)} kicks auraient eu lieu")
+    print(f"{len(gw.deleted)} messages texte auraient été effacés du groupe")
+    print(f"{len(gw.dms)} DM seraient partis (le rang d'avertissement, et rien d'autre)")
     print(f"compteur final atteint : {db.next_expected_number() - 1}")
 
     if gw.dms:
-        print("\nDétail des DM qui seraient partis :")
+        print("\nÀ qui, et pour quel motif :")
         for jid, text in gw.dms:
             print(f"  {jid} -> {text.splitlines()[0]}")
 

@@ -106,3 +106,37 @@ def test_deux_threads_ninterferent_pas_sur_une_meme_operation():
 
     assert erreurs == []
     assert db.next_expected_number() - 1 == 150
+
+
+def test_une_base_antérieure_est_migrée_sans_perdre_son_compteur(tmp_path):
+    """Le schéma d'avant nommait la colonne `kick_count`, du temps où une
+    infraction valait une expulsion. Ouvrir cette base doit la renommer, pas
+    repartir de zéro."""
+    import sqlite3
+
+    chemin = tmp_path / "ancienne.db"
+    ancien = sqlite3.connect(chemin)
+    ancien.executescript(
+        """
+        CREATE TABLE members (
+            jid                 TEXT PRIMARY KEY,
+            display_name        TEXT,
+            push_name           TEXT,
+            joined_at           TEXT,
+            is_active           INTEGER NOT NULL DEFAULT 1,
+            kick_count          INTEGER NOT NULL DEFAULT 0,
+            banned_until        TEXT,
+            last_infraction_at  TEXT,
+            readd_failed        INTEGER NOT NULL DEFAULT 0
+        );
+        INSERT INTO members (jid, push_name, kick_count) VALUES ('a@s.whatsapp.net', 'Alix', 3);
+        """
+    )
+    ancien.commit()
+    ancien.close()
+
+    db = Database(chemin)
+
+    assert db.get_member("a@s.whatsapp.net").infraction_count == 3
+    # Migration idempotente : rouvrir la base ne doit rien casser.
+    assert Database(chemin).get_member("a@s.whatsapp.net").infraction_count == 3

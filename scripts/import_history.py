@@ -24,6 +24,12 @@ Le mapping nom_export -> jid vient d'un CSV généré par link_members.py.
 Un auteur non mappé reçoit un jid provisoire "<nom>@unmapped.local", listé
 en fin d'exécution — à corriger avant de rebrancher le bot en live.
 
+Relancer ce script sur une base déjà remplie est sans danger pour les
+bières : un numéro déjà pris n'est jamais réécrit, donc rien de ce que le
+bot a compté en live ne change de main. En revanche `reindex_by_number`
+réécrit toute la table : **arrête le bot avant**, sinon un message reçu
+pendant l'opération se perd.
+
 Usage :
     python scripts/import_history.py export.txt membres.csv data/beerbot.db
 """
@@ -54,6 +60,14 @@ from src.db import (  # noqa: E402
 )
 from src.importer import FOLLOWUP_WINDOW, ImportedEntry, parse_export  # noqa: E402
 from src.validator import parse_numbers  # noqa: E402
+
+
+# Un numéro qui dépasse de tant le plus haut connu n'est plus un trou mais
+# une faute de frappe. Vu en vrai : deux messages du 15/10 annoncent 2787 et
+# 2788 alors que le compteur en était à 2686, et l'import fabriquait
+# cinquante-deux bouche-trous derrière eux. Même garde-fou que `MAX_GAP` côté
+# moteur, et pour la même raison.
+MAX_JUMP = 10
 
 
 def load_mapping(csv_path: str) -> dict[str, str]:
@@ -170,6 +184,13 @@ def reconcile(
                 resolved.append((author, media_ts, (n,)))
                 used.add(n)
                 corrected += 1
+            # Il peut rester des numéros : la liste encadre les photos au lieu
+            # de les suivre toutes. Vu en vrai (« 1091-1092 ») : une photo,
+            # puis le texte, puis la seconde photo. Les numéros en trop
+            # attendent celles qui arrivent derrière — les jeter laissait un
+            # « - » à la place d'une bière bien réelle.
+            for n in remaining:
+                pending_numbers[author].append((entry.ts, (n,)))
             continue
 
         # Pas de pièce jointe en attente : le numéro est peut-être annoncé
@@ -250,34 +271,63 @@ def import_history(export_path: str, mapping_csv: str, db_path: str) -> None:
     mapping = load_mapping(mapping_csv)
     db = Database(db_path)
 
-    already_used = {r["number"] for r in db.conn.execute("SELECT number FROM beers").fetchall()}
+    # Les « - » ne comptent pas comme pris : ce sont justement les bières
+    # dont on cherche l'auteur dans l'export.
+    already_used = {
+        r["number"]
+        for r in db.conn.execute(
+            "SELECT number FROM beers WHERE jid <> ?", (PLACEHOLDER_JID,)
+        ).fetchall()
+    }
     resolved, corrected, unresolved = reconcile(entries, already_used=already_used)
 
-    imported = duplicates = 0
+    imported = duplicates = reclaimed = coquilles = 0
     seen_authors: set[str] = set()
+    plafond = max(already_used) if already_used else 0
 
     for author, ts, numbers in resolved:
         seen_authors.add(author)
         jid = mapping.get(author) or f"{_slug(author)}@unmapped.local"
-        if db.get_member(jid) is None:
-            db.save_member(Member(jid=jid, display_name=author, joined_at=ts))
 
         for number in numbers:
-            already_taken = db.conn.execute(
-                "SELECT 1 FROM beers WHERE number = ?", (number,)
-            ).fetchone()
-            if already_taken:
+            if plafond and number > plafond + MAX_JUMP:
+                # Trop haut pour être un trou : on ne le compte pas, et
+                # surtout on ne comble pas l'intervalle derrière lui.
+                coquilles += 1
+                continue
+
+            occupant = db.get_beer(number)
+            if occupant is not None and occupant.jid != PLACEHOLDER_JID:
                 duplicates += 1
                 continue
 
+            if occupant is not None:
+                # Un « - » ne tient la place que faute de mieux : il dit
+                # « cette bière a été bue, on ignore par qui ». L'export, lui,
+                # le sait — on lui rend sa bière. Sans ça, tout ce que le bot
+                # a manqué en direct restait anonyme pour toujours.
+                db.delete_beers([number])
+                reclaimed += 1
+
+            # Le membre n'est créé que s'il reçoit vraiment une bière. Sinon
+            # un réimport sur une base déjà à jour — où tous les numéros sont
+            # pris — ressusciterait les bouchons fusionnés depuis avec
+            # `scripts/merge_members.py` : des lignes à zéro bière, et tout
+            # le rapprochement à refaire.
+            if db.get_member(jid) is None:
+                db.save_member(Member(jid=jid, display_name=author, joined_at=ts))
+
             db.insert_beer(Beer(number=number, jid=jid, posted_at=ts, source="import"))
             imported += 1
+            plafond = max(plafond, number)
 
     gaps = fill_gaps(db)
     reindex_by_number(db)
 
     print(
-        f"{imported} bières importées, {duplicates} doublons ignorés "
+        f"{imported} bières importées (dont {reclaimed} reprises à un « - »), "
+        f"{coquilles} numéros aberrants écartés, "
+        f"{duplicates} doublons ignorés "
         f"(premier posté conservé), {corrected} résolues par réconciliation "
         f"(numéro avant/après la photo, ou liste sur plusieurs photos), "
         f"{unresolved} pièces jointes/numéros jamais réconciliés, "

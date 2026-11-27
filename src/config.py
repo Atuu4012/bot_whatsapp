@@ -28,12 +28,13 @@ class Config:
     db_path: str
     session_path: str
     dry_run: bool
+    send_warnings: bool
     grace_period_seconds: int
     caption_grace_period_seconds: int
     gap_warning_delay_seconds: int
     max_gap_numbers: int
-    tier1_hours: int
-    tier2_days: int
+    warning_rank: int
+    resync_quorum: int
     prescription_days: int
 
 
@@ -45,11 +46,12 @@ def load_config(env_path: str | Path | None = None) -> Config:
         db_path=os.environ.get("DB_PATH", "data/beerbot.db"),
         session_path=os.environ.get("SESSION_PATH", "data/session.db"),
         dry_run=_as_bool(os.environ.get("DRY_RUN"), True),
+        send_warnings=_as_bool(os.environ.get("SEND_WARNINGS"), False),
         grace_period_seconds=int(os.environ.get("GRACE_PERIOD_SECONDS", "90")),
         caption_grace_period_seconds=int(os.environ.get("CAPTION_GRACE_PERIOD_SECONDS", "300")),
         gap_warning_delay_seconds=int(os.environ.get("GAP_WARNING_DELAY_SECONDS", "30")),
         max_gap_numbers=int(os.environ.get("MAX_GAP_NUMBERS", "5")),
-        tier1_hours=int(os.environ.get("TIER1_HOURS", "24")),
-        tier2_days=int(os.environ.get("TIER2_DAYS", "7")),
+        warning_rank=int(os.environ.get("WARNING_RANK", "2")),
+        resync_quorum=int(os.environ.get("RESYNC_QUORUM", "3")),
         prescription_days=int(os.environ.get("PRESCRIPTION_DAYS", "90")),
     )
